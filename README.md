@@ -1,9 +1,63 @@
 # Soly-Simulator
 
 Simulator für PV- und Batterieereignisse der Soly-Pipeline, eingebunden als
-Git-Submodule unter `Soly/simulator/`. Bisher sind die Python-Projektgrundlage
-und ein Import-Smoke-Test eingerichtet; die Ereignisgenerierung folgt separat.
-Docker-Image und CI validieren diesen Ausgangsstand.
+Git-Submodul unter `Soly/simulator/`. Er schreibt synthetische v1-Rohmessungen
+als UTF-8-JSONL mit LF. Nur Ingestion erzeugt Ticks und sendet an Kafka.
+
+## Reproduzierbare Messdaten
+
+Nach [Einrichtung](#entwicklungsbefehle) im Simulator-Verzeichnis ausführen.
+Unter Windows `.venv/Scripts/python.exe` anstelle von `.venv/bin/python` verwenden.
+
+```bash
+.venv/bin/python -m soly_simulator --output demo.jsonl --seed 42 --count 5
+.venv/bin/python -m soly_simulator --output million.jsonl
+```
+
+Der zweite Aufruf verwendet Seed 42 und 1.000.000 Änderungen. Dazu kommen
+immer acht explizite Snapshots mit `valid_from` zum Start. `--count 0` schreibt
+nur diese Snapshots. Pro weiterer Minute ändern sich PV, Netz, Akku und beide
+Shellys gemeinsam. Deshalb akzeptiert `--count` nur Vielfache von fünf zwischen
+0 und 20.969.589.590 einschließlich. Ungültige Werte führen zu Exitcode 2,
+bevor der Simulator die Zieldatei anlegt.
+
+Die Zieldatei muss neu sein. Der Simulator schreibt zeilenweise und komprimiert
+bei der Endung `.gz` direkt mit gzip, etwa für `--output demo.jsonl.gz`.
+Bei gleichem Seed und gleicher Anzahl ist das JSONL bytegleich. Der gzip-Header
+enthält keinen Dateinamen und als Zeitstempel immer 0.
+
+### Replay-Zeitraum
+
+Das exklusive Ende liegt `1 + count / 5` Minuten nach dem Start am
+01.01.2026 um 00:00 UTC. Für den Standardlauf ist das `2026-05-19T21:21:00Z`.
+Mit `--drain-ticks 5` sendet Ingestion ab dem Ende fünf weitere Ticks im
+Abstand von zehn Sekunden. Die Obergrenze für `--count` lässt Platz für die
+letzte vollständige Messminute ab `9999-12-31T23:58:00Z` und den letzten
+Tick um `23:59:40Z`. Der Nachlauf verlängert den Auswertungszeitraum nicht.
+
+### Beispiel mit 13 Zeilen
+
+Für den ersten Aufruf im Ingestion-Replay das [Demoprofil](contracts/v1/examples/sensor-profile.json)
+mit folgenden Optionen verwenden. Eine Metadatendatei entfällt.
+
+```bash
+--installation-id demo_001 --start 2026-01-01T00:00:00Z --end 2026-01-01T00:02:00Z --drain-ticks 5
+```
+
+| Minute (UTC) | PV (kW) | Netz (kW) | Akku (W) | Haus (W) |
+| --- | ---: | ---: | ---: | ---: |
+| 00:00 bis 00:01 | 0 | 1,8 | 1200 | 600 |
+| 00:01 bis 00:02 | 1,2 | −1,8 | −1200 | 600 |
+
+In der ersten Minute lädt der Akku bei PV = 0 aus dem Netz. Von 30 Wh Bezug
+gehen 20 Wh in den Akku und 10 Wh ins Haus. In der zweiten Minute liefern PV
+und Akku je 20 Wh. Das Haus verbraucht 10 Wh, 30 Wh gehen ins Netz.
+Die Hausleistung ergibt sich aus PV + Netz − Akku in Watt.
+
+Pro Minutenpaar wählt der Seed 600, 900 oder 1200 W Lade- und Entladeleistung.
+Beide Shelly-Werte zeigen je die Hälfte. Die SOC-Startwerte (je 50 %) und
+die Wallbox (0 W) bleiben als Kontext konstant. Das Beispiel dient der
+Bilanzprüfung. Es modelliert weder Kapazitätsgrenzen noch einen Tagesverlauf.
 
 ## Entwicklungsbefehle
 
