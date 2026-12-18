@@ -16,14 +16,33 @@ Unter Windows `.venv/Scripts/python.exe` anstelle von `.venv/bin/python` verwend
 
 Der zweite Aufruf verwendet Seed 42 und 1.000.000 Änderungen. Dazu kommen
 immer acht explizite Snapshots mit `valid_from` zum Start. `--count 0` schreibt
-nur diese Snapshots. Die Zieldatei muss neu sein. Bei gleichem Seed und gleicher
-Anzahl ist die Ausgabe bytegleich. Der Generator schreibt zeilenweise.
+nur diese Snapshots. Pro weiterer Minute ändern sich PV, Netz, Akku und beide
+Shellys gemeinsam. Deshalb akzeptiert `--count` nur Vielfache von fünf zwischen
+0 und 20.969.589.590 einschließlich. Ungültige Werte führen zu Exitcode 2,
+bevor der Simulator die Zieldatei anlegt.
+
+Die Zieldatei muss neu sein. Der Simulator schreibt zeilenweise und komprimiert
+bei der Endung `.gz` direkt mit gzip, etwa für `--output demo.jsonl.gz`.
+Bei gleichem Seed und gleicher Anzahl ist das JSONL bytegleich. Der gzip-Header
+enthält keinen Dateinamen und als Zeitstempel immer 0.
+
+### Replay-Zeitraum
+
+Das exklusive Ende liegt `1 + count / 5` Minuten nach dem Start am
+01.01.2026 um 00:00 UTC. Für den Standardlauf ist das `2026-05-19T21:21:00Z`.
+Mit `--drain-ticks 5` sendet Ingestion ab dem Ende fünf weitere Ticks im
+Abstand von zehn Sekunden. Die Obergrenze für `--count` lässt Platz für die
+letzte vollständige Messminute ab `9999-12-31T23:58:00Z` und den letzten
+Tick um `23:59:40Z`. Der Nachlauf verlängert den Auswertungszeitraum nicht.
 
 ### Beispiel mit 13 Zeilen
 
 Für den ersten Aufruf im Ingestion-Replay das [Demoprofil](contracts/v1/examples/sensor-profile.json)
-und `--installation-id demo_001 --start 2026-01-01T00:00:00Z --end 2026-01-01T00:02:00Z`
-verwenden. Das Ende ist exklusiv. Eine Metadatendatei entfällt.
+mit folgenden Optionen verwenden. Eine Metadatendatei entfällt.
+
+```bash
+--installation-id demo_001 --start 2026-01-01T00:00:00Z --end 2026-01-01T00:02:00Z --drain-ticks 5
+```
 
 | Minute (UTC) | PV (kW) | Netz (kW) | Akku (W) | Haus (W) |
 | --- | ---: | ---: | ---: | ---: |
@@ -39,9 +58,6 @@ Pro Minutenpaar wählt der Seed 600, 900 oder 1200 W Lade- und Entladeleistung.
 Beide Shelly-Werte zeigen je die Hälfte. Die SOC-Startwerte (je 50 %) und
 die Wallbox (0 W) bleiben als Kontext konstant. Das Beispiel dient der
 Bilanzprüfung. Es modelliert weder Kapazitätsgrenzen noch einen Tagesverlauf.
-Pro Minute nach dem Start ändern sich PV, Netz, Akku und beide Shellys.
-Für vollständige Gruppen `--count` als Vielfaches von fünf wählen. Sonst
-endet die Datei nach der angeforderten Zeile innerhalb der letzten Gruppe.
 
 ## Entwicklungsbefehle
 

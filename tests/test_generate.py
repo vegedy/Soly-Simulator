@@ -1,14 +1,17 @@
+import gzip
 import json
+from datetime import datetime, timedelta
+from itertools import groupby
 from pathlib import Path
 
 import pytest
 
-from soly_simulator.__main__ import generate, main
+from soly_simulator.__main__ import MAX_COUNT, START, generate, main
 
 PROFILE = Path(__file__).parents[1] / "contracts/v1/examples/sensor-profile.json"
 
 
-@pytest.mark.parametrize("count", [0, 1, 5, 17, 7201])
+@pytest.mark.parametrize("count", [0, 5, 15, 7200])
 def test_raw_profile_and_order(count: int) -> None:
     entities = json.loads(PROFILE.read_bytes())["entities"]
     rows = [json.loads(line) for line in generate(42, count)]
@@ -16,6 +19,17 @@ def test_raw_profile_and_order(count: int) -> None:
     assert {row["entity_id"] for row in rows[:8]} == set(entities)
     times = [row["ts"] for row in rows]
     assert times == sorted(times)
+    changes = {
+        f"sensor.demo_{role}"
+        for role in ("pv", "grid", "battery_net", "shelly_1", "shelly_2")
+    }
+    for minute, (ts, group) in enumerate(
+        groupby(rows[8:], key=lambda row: row["ts"]), 1
+    ):
+        assert ts == (START + timedelta(minutes=minute)).isoformat() + "Z"
+        ids = [row["entity_id"] for row in group]
+        assert len(ids) == 5
+        assert set(ids) == changes
     for index, row in enumerate(rows):
         assert row["entity_id"] in entities
         assert isinstance(row["state"], str)
@@ -55,11 +69,39 @@ def test_cli_reproducibility(tmp_path: Path) -> None:
     assert data != run("c", 20)
 
 
-def test_cli_rejects_invalid_count_and_existing_output(tmp_path: Path) -> None:
+@pytest.mark.parametrize("count", [-5, -1, 1, 2, 3, 4, 17, MAX_COUNT + 5])
+def test_invalid_count_creates_no_file(tmp_path: Path, count: int) -> None:
+    with pytest.raises(ValueError, match="--count"):
+        next(generate(42, count))
     path = tmp_path / "demo.jsonl"
     with pytest.raises(SystemExit, match="2"):
-        main(["--output", str(path), "--count", "-1"])
+        main(["--output", str(path), "--count", str(count)])
     assert not path.exists()
+
+
+def test_max_count_leaves_room_for_last_minute_and_drain() -> None:
+    assert MAX_COUNT % 5 == 0
+    assert next(generate(42, MAX_COUNT))
+    last = START + timedelta(minutes=MAX_COUNT // 5)
+    end = last + timedelta(minutes=1)
+    ticks = [end + timedelta(seconds=10 * i) for i in range(5)]
+    assert ticks[-1] == datetime(9999, 12, 31, 23, 59, 40)
+
+
+def test_gzip_is_reproducible_and_matches_jsonl(tmp_path: Path) -> None:
+    first = tmp_path / "a.jsonl.gz"
+    second = tmp_path / "b.jsonl.gz"
+    for path in (first, second):
+        main(["--output", str(path), "--count", "5"])
+    data = first.read_bytes()
+    assert data == second.read_bytes()
+    assert data[4:8] == bytes(4)  # gzip MTIME
+    assert gzip.decompress(data) == b"".join(generate(42, 5))
+
+
+@pytest.mark.parametrize("name", ["demo.jsonl", "demo.jsonl.gz"])
+def test_cli_preserves_existing_output(tmp_path: Path, name: str) -> None:
+    path = tmp_path / name
     path.write_bytes(b"keep")
     with pytest.raises(SystemExit, match="2"):
         main(["--output", str(path)])

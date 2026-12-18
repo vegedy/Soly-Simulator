@@ -1,6 +1,7 @@
 """Stream synthetic v1 raw measurements to a new JSONL file."""
 
 import argparse
+import gzip
 import json
 from collections.abc import Iterator, Sequence
 from datetime import datetime, timedelta
@@ -10,7 +11,19 @@ from random import Random
 
 START = datetime(2026, 1, 1)
 DEFAULT_COUNT = 1_000_000
-MAX_COUNT = 5 * ((datetime.max - START) // timedelta(minutes=1))
+CHANGES_PER_MINUTE = 5
+# Five replay ticks start at the exclusive end and finish 40 seconds later.
+REPLAY_TAIL = timedelta(minutes=1, seconds=40)
+MAX_COUNT = CHANGES_PER_MINUTE * (
+    (datetime.max - START - REPLAY_TAIL) // timedelta(minutes=1)
+)
+
+
+def validate_count(count: int) -> None:
+    if not 0 <= count <= MAX_COUNT or count % CHANGES_PER_MINUTE:
+        raise ValueError(
+            f"--count must be a multiple of {CHANGES_PER_MINUTE} between 0 and {MAX_COUNT}"
+        )
 
 
 def readings(seed: int) -> Iterator[tuple[int, str, str]]:
@@ -34,8 +47,7 @@ def readings(seed: int) -> Iterator[tuple[int, str, str]]:
 
 
 def generate(seed: int, count: int) -> Iterator[bytes]:
-    if not 0 <= count <= MAX_COUNT:
-        raise ValueError(f"count must be between 0 and {MAX_COUNT}")
+    validate_count(count)
     for minute, role, state in islice(readings(seed), count + 8):
         ts = (START + timedelta(minutes=minute)).isoformat() + "Z"
         event = {
@@ -51,21 +63,30 @@ def generate(seed: int, count: int) -> Iterator[bytes]:
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--output", required=True, type=Path, help="new JSONL file (.gz for gzip)"
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--count",
         type=int,
         default=DEFAULT_COUNT,
-        help="changes after eight snapshots (default: %(default)s)",
+        help="changes after eight snapshots (nonnegative multiple of 5, default: %(default)s)",
     )
     args = parser.parse_args(argv)
-    if not 0 <= args.count <= MAX_COUNT:
-        parser.error(f"--count must be between 0 and {MAX_COUNT}")
     try:
+        validate_count(args.count)
         with args.output.open("xb") as output:
-            output.writelines(generate(args.seed, args.count))
-    except OSError as exc:
+            lines = generate(args.seed, args.count)
+            if args.output.suffix == ".gz":
+                # Keep the path and creation time out of the gzip header.
+                with gzip.GzipFile(
+                    filename="", mode="wb", fileobj=output, mtime=0
+                ) as compressed:
+                    compressed.writelines(lines)
+            else:
+                output.writelines(lines)
+    except (ValueError, OSError) as exc:
         parser.error(str(exc))
 
 
