@@ -10,6 +10,7 @@ from pathlib import Path
 from random import Random
 
 START = datetime(2026, 1, 1)
+DEFAULT_SEED = 42
 DEFAULT_COUNT = 1_000_000
 CHANGES_PER_MINUTE = 5
 # Five replay ticks start at the exclusive end and finish 40 seconds later.
@@ -46,19 +47,51 @@ def readings(seed: int) -> Iterator[tuple[int, str, str]]:
             minute += 1
 
 
+def encode_measurement(ts: str, role: str, state: str, *, snapshot: bool) -> bytes:
+    event = {
+        "entity_id": f"sensor.demo_{role}",
+        "state": state,
+        "ts": ts,
+        "measurement_kind": "snapshot" if snapshot else "change",
+    }
+    if snapshot:
+        event["valid_from"] = ts
+    return (json.dumps(event, separators=(",", ":")) + "\n").encode()
+
+
 def generate(seed: int, count: int) -> Iterator[bytes]:
     validate_count(count)
     for minute, role, state in islice(readings(seed), count + 8):
         ts = (START + timedelta(minutes=minute)).isoformat() + "Z"
-        event = {
-            "entity_id": f"sensor.demo_{role}",
-            "state": state,
-            "ts": ts,
-            "measurement_kind": "change" if minute else "snapshot",
-        }
-        if minute == 0:
-            event["valid_from"] = ts
-        yield (json.dumps(event, separators=(",", ":")) + "\n").encode()
+        yield encode_measurement(ts, role, state, snapshot=(minute == 0))
+
+
+def generate_day_night() -> Iterator[bytes]:
+    """Two one-minute scenes on 21 August 2026 in Berlin time (UTC+02:00)."""
+    noon = "2026-08-21T10:00:00Z"
+    for role, state in (
+        ("pv", "3.6"),
+        ("grid", "-0.6"),
+        ("battery_net", "2400"),
+        ("shelly_1", "1200"),
+        ("shelly_2", "1200"),
+        ("soc_1", "50"),
+        ("soc_2", "50"),
+        ("wallbox", "0"),
+    ):
+        yield encode_measurement(noon, role, state, snapshot=True)
+
+    # Stop all power flows at the end of the first minute. Replay carries the
+    # zero readings forward to the evening and leaves PV and grid at zero then.
+    for role in ("pv", "grid", "battery_net", "shelly_1", "shelly_2"):
+        yield encode_measurement("2026-08-21T10:01:00Z", role, "0", snapshot=False)
+
+    for role, state in (
+        ("battery_net", "-600"),
+        ("shelly_1", "-300"),
+        ("shelly_2", "-300"),
+    ):
+        yield encode_measurement("2026-08-21T20:00:00Z", role, state, snapshot=False)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -66,18 +99,33 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--output", required=True, type=Path, help="new JSONL file (.gz for gzip)"
     )
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--scenario",
+        choices=("day-night",),
+        help="generate the fixed day and night demo",
+    )
+    parser.add_argument(
+        "--seed", type=int, help=f"generator seed (default: {DEFAULT_SEED})"
+    )
     parser.add_argument(
         "--count",
         type=int,
-        default=DEFAULT_COUNT,
-        help="changes after eight snapshots (nonnegative multiple of 5, default: %(default)s)",
+        help=f"changes after eight snapshots (nonnegative multiple of 5, default: {DEFAULT_COUNT})",
     )
     args = parser.parse_args(argv)
     try:
-        validate_count(args.count)
+        if args.scenario == "day-night":
+            if args.seed is not None or args.count is not None:
+                parser.error(
+                    "--scenario day-night cannot be used with --seed or --count"
+                )
+            lines = generate_day_night()
+        else:
+            seed = DEFAULT_SEED if args.seed is None else args.seed
+            count = DEFAULT_COUNT if args.count is None else args.count
+            validate_count(count)
+            lines = generate(seed, count)
         with args.output.open("xb") as output:
-            lines = generate(args.seed, args.count)
             if args.output.suffix == ".gz":
                 # Keep the path and creation time out of the gzip header.
                 with gzip.GzipFile(
