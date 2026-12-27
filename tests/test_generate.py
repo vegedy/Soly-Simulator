@@ -1,6 +1,7 @@
 import gzip
 import json
 from datetime import datetime, timedelta
+from hashlib import file_digest
 from itertools import groupby
 from pathlib import Path
 
@@ -113,3 +114,64 @@ def test_default_dataset(tmp_path: Path) -> None:
     main(["--output", str(path)])
     with path.open("rb") as stream:
         assert sum(1 for _ in stream) == 1_000_008
+    with path.open("rb") as stream:
+        # Captured from the SOLY-33 generator before adding --scenario.
+        assert file_digest(stream, "sha256").hexdigest() == (
+            "b69a0e9105176f2ad3f754887d49a1cd8361d3dc08a3643286f5dabcb230c816"
+        )
+
+
+def test_day_night_scenario(tmp_path: Path) -> None:
+    first = tmp_path / "day-night.jsonl"
+    second = tmp_path / "repeat.jsonl"
+    compressed = tmp_path / "day-night.jsonl.gz"
+    for path in (first, second, compressed):
+        main(["--scenario", "day-night", "--output", str(path)])
+    data = first.read_bytes()
+    assert data == second.read_bytes() == gzip.decompress(compressed.read_bytes())
+    rows = [json.loads(line) for line in data.splitlines()]
+    entities = json.loads(PROFILE.read_bytes())["entities"]
+    noon, gap, evening = (
+        "2026-08-21T10:00:00Z",
+        "2026-08-21T10:01:00Z",
+        "2026-08-21T20:00:00Z",
+    )
+    assert [row["ts"] for row in rows] == [noon] * 8 + [gap] * 5 + [evening] * 3
+
+    expected = [
+        {
+            "pv": "3.6",
+            "grid": "-0.6",
+            "battery_net": "2400",
+            "shelly_1": "1200",
+            "shelly_2": "1200",
+            "soc_1": "50",
+            "soc_2": "50",
+            "wallbox": "0",
+        },
+        dict.fromkeys(("pv", "grid", "battery_net", "shelly_1", "shelly_2"), "0"),
+        {"battery_net": "-600", "shelly_1": "-300", "shelly_2": "-300"},
+    ]
+    for (ts, group), states in zip(
+        groupby(rows, key=lambda row: row["ts"]), expected, strict=True
+    ):
+        batch = list(group)
+        assert len(batch) == len(states)
+        assert {entities[row["entity_id"]]: row["state"] for row in batch} == states
+        for row in batch:
+            fields = {"ts", "entity_id", "state", "measurement_kind"}
+            if ts == noon:
+                assert row["measurement_kind"] == "snapshot"
+                assert row["valid_from"] == noon
+                fields.add("valid_from")
+            else:
+                assert row["measurement_kind"] == "change"
+            assert set(row) == fields
+
+
+@pytest.mark.parametrize("option", ["--seed", "--count"])
+def test_day_night_rejects_generator_options(tmp_path: Path, option: str) -> None:
+    path = tmp_path / "demo.jsonl"
+    with pytest.raises(SystemExit, match="2"):
+        main(["--scenario", "day-night", "--output", str(path), option, "0"])
+    assert not path.exists()

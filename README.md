@@ -9,6 +9,39 @@ als UTF-8-JSONL mit LF. Nur Ingestion erzeugt Ticks und sendet an Kafka.
 Nach [Einrichtung](#entwicklungsbefehle) im Simulator-Verzeichnis ausführen.
 Unter Windows `.venv/Scripts/python.exe` anstelle von `.venv/bin/python` verwenden.
 
+### Zwei Beispielminuten bei Tag und Nacht
+
+```bash
+.venv/bin/python -m soly_simulator --scenario day-night --output day-night.jsonl
+```
+
+Das Szenario schreibt 16 deterministische v1-Rohmessungen für dieselbe Anlage
+am 21. August 2026 in der Zeitzone `Europe/Berlin` (MESZ, UTC+02:00).
+`--seed` und `--count` gelten für den Standardgenerator und sind mit diesem
+Szenario nicht kombinierbar.
+
+| Minute (MESZ) | Minute (UTC) | PV (Wh) | Haus (Wh) | Ladung (Wh) | Entladung (Wh) | Einspeisung (Wh) | Netzbezug (Wh) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 12:00 | 10:00 | 60 | 10 | 40 | 0 | 10 | 0 |
+| 22:00 | 20:00 | 0 | 10 | 0 | 10 | 0 | 0 |
+
+Um 12:00 Uhr liefern acht Snapshots die Anfangswerte. Um 12:01 Uhr gehen alle
+Leistungswerte auf null. Um 22:00 Uhr liefert nur der Akku wieder Leistung.
+Die Nullwerte zwischen den Szenen dienen als synthetische Pause und bilden
+keinen gemessenen Tagesverlauf ab.
+
+Für den Ingestion-Replay das [Demoprofil](contracts/v1/examples/sensor-profile.json)
+und die folgenden Optionen verwenden. Eine Metadatendatei entfällt.
+Das exklusive Ende um 22:01 Uhr MESZ begrenzt die Auswertung auf die
+letzte vollständige Beispielminute. Die fünf zusätzlichen Ticks schließen
+die Zeitfenster, und `--speed 0` spielt ohne Wartezeit ab.
+
+```bash
+--installation-id demo_001 --start 2026-08-21T10:00:00Z --end 2026-08-21T20:01:00Z --speed 0 --drain-ticks 5
+```
+
+### Messdaten mit Seed und Anzahl
+
 ```bash
 .venv/bin/python -m soly_simulator --output demo.jsonl --seed 42 --count 5
 .venv/bin/python -m soly_simulator --output million.jsonl
